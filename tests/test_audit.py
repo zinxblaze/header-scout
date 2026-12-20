@@ -49,6 +49,20 @@ class HeaderAuditTests(unittest.TestCase):
         })
         self.assertFalse([item for item in findings if item["severity"] == "warning"])
 
+    def test_misleading_directives_do_not_pass(self):
+        for policy in ("report-uri /frame-ancestors", "frame-ancestors *", "frame-ancestors-extra 'none'"):
+            findings = audit_headers(200, "https://example.test", {
+                "Content-Type": "text/html", "Content-Security-Policy": policy,
+                "Strict-Transport-Security": "max-age=123; max-age=0",
+            })
+            codes = {item["code"] for item in findings}
+            self.assertIn("missing-frame-protection", codes)
+            self.assertIn("weak-hsts", codes)
+
+    def test_malformed_ipv6_url(self):
+        with self.assertRaises(HeaderScoutError):
+            validate_url("https://[bad")
+
     def test_http_does_not_claim_hsts_is_missing(self):
         findings = audit_headers(200, "http://example.test/", {"Content-Type": "text/html"})
         hsts = next(item for item in findings if item["code"] == "hsts-skipped")

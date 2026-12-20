@@ -58,3 +58,5 @@ The tests use a local HTTP server; they do not depend on external websites. They
 ## License
 
 MIT. See [LICENSE](LICENSE).
+
+Frame checks look for a directive with a source list and flag a bare wildcard. These checks do not validate the full CSP grammar. Duplicate HSTS max-age directives are flagged.

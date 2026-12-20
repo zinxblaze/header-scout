@@ -40,7 +40,10 @@ def validate_url(value: str) -> str:
     candidate = value.strip()
     if "://" not in candidate:
         candidate = "https://" + candidate
-    parsed = urllib.parse.urlsplit(candidate)
+    try:
+        parsed = urllib.parse.urlsplit(candidate)
+    except ValueError as exc:
+        raise HeaderScoutError("Malformed URL.") from exc
     if parsed.scheme.lower() not in {"http", "https"}:
         raise HeaderScoutError("Only http:// and https:// URLs are supported.")
     if not parsed.hostname:
@@ -72,7 +75,7 @@ def audit_headers(status: int, final_url: str, headers: Mapping[str, str]) -> li
     findings: list[dict] = []
     parsed = urllib.parse.urlsplit(final_url)
     content_type = (_get_header(headers, "Content-Type") or "").lower()
-    is_html = "text/html" in content_type or "application/xhtml+xml" in content_type
+    is_html = content_type.partition(";")[0].strip() in {"text/html", "application/xhtml+xml"}
 
     if status >= 400:
         findings.append(_finding("warning", "http-error", "HTTP status", f"The final response returned HTTP {status}."))
@@ -106,11 +109,17 @@ def audit_headers(status: int, final_url: str, headers: Mapping[str, str]) -> li
             findings.append(_finding("warning", "missing-csp", "Content-Security-Policy", "No enforcing Content Security Policy was returned for this HTML response." + suffix))
 
         xfo = _get_header(headers, "X-Frame-Options")
-        has_frame_ancestors = bool(csp and "frame-ancestors" in csp.lower())
+        has_frame_ancestors = False
+        for directive in (csp or "").lower().split(";"):
+            tokens = directive.split()
+            if tokens and tokens[0] == "frame-ancestors":
+                # Browsers use the first occurrence of a directive.
+                has_frame_ancestors = len(tokens) > 1 and "*" not in tokens[1:]
+                break
         if has_frame_ancestors or (xfo and xfo.upper() in {"DENY", "SAMEORIGIN"}):
             findings.append(_finding("pass", "frame-protection-present", "Frame protection", "CSP frame-ancestors or a recognized X-Frame-Options value is present."))
         else:
-            findings.append(_finding("warning", "missing-frame-protection", "Frame protection", "No CSP frame-ancestors directive or recognized X-Frame-Options value was found."))
+            findings.append(_finding("warning", "missing-frame-protection", "Frame protection", "No scoped CSP frame-ancestors source list or recognized X-Frame-Options value was found."))
     else:
         findings.append(_finding("info", "html-controls-skipped", "CSP / frame protection", "HTML-specific checks were skipped because the response Content-Type is not HTML."))
 
@@ -133,14 +142,17 @@ def audit_headers(status: int, final_url: str, headers: Mapping[str, str]) -> li
 
 
 def _valid_hsts(value: str) -> bool:
+    age = None
     for directive in value.split(";"):
         key, separator, raw = directive.strip().partition("=")
-        if separator and key.strip().lower() == "max-age":
-            try:
-                return int(raw.strip().strip('"')) > 0
-            except ValueError:
-                return False
-    return False
+        if key.strip().lower() != "max-age":
+            continue
+        if age is not None or not separator:
+            return False
+        age = raw.strip()
+        if len(age) >= 2 and age.startswith('"') and age.endswith('"'):
+            age = age[1:-1]
+    return bool(age and age.isascii() and age.isdecimal() and age.strip("0"))
 
 
 def inspect_url(url: str, timeout: float = 8.0) -> dict:
